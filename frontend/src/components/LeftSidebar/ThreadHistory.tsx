@@ -1,10 +1,12 @@
 import { uniqBy } from 'lodash';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useRecoilState } from 'recoil';
+import { useRecoilState, useRecoilValue } from 'recoil';
 
 import {
   ChainlitContext,
+  IPageInfo,
+  IThread,
   threadHistoryState,
   useChatMessages
 } from '@chainlit/react-client';
@@ -16,6 +18,13 @@ import {
 } from '@/components/ui/sidebar';
 
 import { ThreadList } from './ThreadList';
+import {
+  UNGROUPED,
+  chatGroupsApi,
+  chatGroupsState,
+  chatSortState
+} from './chatOrganization';
+import { useChatOrganization } from './useChatOrganization';
 
 const BATCH_SIZE = 35;
 let _scrollTop = 0;
@@ -31,6 +40,25 @@ export function ThreadHistory() {
   const [isFetching, setIsFetching] = useState(false);
   const [shouldLoadMore, setShouldLoadMore] = useState(false);
   const prevMessageCountRef = useRef(0);
+  // Merlin (AST-585): with the server's chat-groups API the main list shows ungrouped chats in the
+  // chosen order; without it ('off') the sidebar lists threads exactly as before.
+  const groups = useRecoilValue(chatGroupsState);
+  const sort = useRecoilValue(chatSortState);
+  const [groupsApi, setGroupsApi] = useState<'pending' | 'on' | 'off'>(
+    groups ? 'on' : 'pending'
+  );
+  const { loadGroups, resetGroupThreads, patchThread } = useChatOrganization();
+  const sortRef = useRef(sort);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadGroups().then((available) => {
+      if (!cancelled) setGroupsApi(available ? 'on' : 'off');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Restore scroll position
   useEffect(() => {
@@ -74,7 +102,9 @@ export function ThreadHistory() {
       threadHistory?.threads
     ) {
       const lastMessage = messages[currentCount - 1];
-      if (lastMessage?.type === 'user_message') {
+      if (lastMessage?.type === 'user_message' && groupsApi === 'on') {
+        patchThread(threadId, { lastActivityAt: new Date().toISOString() });
+      } else if (lastMessage?.type === 'user_message') {
         setThreadHistory((prev) => {
           if (!prev?.threads) return prev;
           const threadIndex = prev.threads.findIndex((t) => t.id === threadId);
@@ -107,10 +137,27 @@ export function ThreadHistory() {
       setIsLoadingMore(!!cursor || isLoadingMore);
       setIsFetching(!cursor && !isLoadingMore);
 
-      const { pageInfo, data } = await apiClient.listThreads(
-        { first: BATCH_SIZE, cursor },
-        {}
-      );
+      let pageInfo: IPageInfo;
+      let data: IThread[];
+      if (groupsApi === 'on') {
+        const page = await chatGroupsApi.listThreads(apiClient, {
+          sort: sortRef.current,
+          group: UNGROUPED,
+          cursor: cursor ? Number(cursor) : 0,
+          limit: BATCH_SIZE
+        });
+        data = page.threads;
+        pageInfo = {
+          hasNextPage: page.nextCursor != null,
+          endCursor:
+            page.nextCursor != null ? String(page.nextCursor) : undefined
+        };
+      } else {
+        ({ pageInfo, data } = await apiClient.listThreads(
+          { first: BATCH_SIZE, cursor },
+          {}
+        ));
+      }
 
       setError(undefined);
 
@@ -136,12 +183,28 @@ export function ThreadHistory() {
     }
   };
 
-  // Initial fetch
+  // Initial fetch, once it is known which API lists the threads
   useEffect(() => {
-    if (!isFetching && !threadHistory?.threads && !error) {
+    if (
+      groupsApi !== 'pending' &&
+      !isFetching &&
+      !threadHistory?.threads &&
+      !error
+    ) {
       fetchThreads();
     }
-  }, [isFetching, threadHistory, error]);
+  }, [groupsApi, isFetching, threadHistory, error]);
+
+  // A new sort order reloads the main list and the open groups from the server
+  useEffect(() => {
+    if (sortRef.current === sort) return;
+    sortRef.current = sort;
+    if (groupsApi !== 'on') return;
+    resetGroupThreads();
+    _scrollTop = 0;
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    fetchThreads();
+  }, [sort, groupsApi]);
 
   // Handle infinite scroll
   useEffect(() => {
