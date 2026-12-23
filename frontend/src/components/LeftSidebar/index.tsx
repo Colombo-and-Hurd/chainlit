@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Sidebar, SidebarHeader, SidebarRail } from '@/components/ui/sidebar';
 
 import NewChatButton from '../header/NewChat';
+import ChatSortMenu from './ChatSortMenu';
 import SearchChats from './Search';
 import { ThreadHistory } from './ThreadHistory';
 
@@ -20,6 +21,7 @@ export default function LeftSidebar({
           <SidebarTrigger />
           <div className="flex items-center">
             <SearchChats />
+            <ChatSortMenu />
             <NewChatButton navigate={navigate} />
           </div>
         </div>

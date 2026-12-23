@@ -4,14 +4,13 @@ import { Share2 } from 'lucide-react';
 import { useContext, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router-dom';
-import { useSetRecoilState } from 'recoil';
+import { useRecoilValue, useSetRecoilState } from 'recoil';
 import { toast } from 'sonner';
 
 import {
   ChainlitContext,
   ClientError,
   ThreadHistory, // sessionIdState,
-  threadHistoryState,
   useChatInteract,
   useChatMessages,
   useChatSession,
@@ -58,7 +57,20 @@ import {
 } from '@/components/ui/tooltip';
 
 import { Translator } from '../i18n';
+import { ChatGroups, GroupDialogs } from './ChatGroups';
 import ThreadOptions from './ThreadOptions';
+import {
+  ALL_CHATS_SECTION,
+  ChatGroup,
+  SidebarThread,
+  chatGroupsState,
+  chatSortState,
+  groupDialogState,
+  groupIdOf,
+  groupThreadsState,
+  sectionsFor
+} from './chatOrganization';
+import { useChatOrganization } from './useChatOrganization';
 
 interface ThreadListProps {
   threadHistory?: ThreadHistory;
@@ -81,8 +93,13 @@ export function ThreadList({
   const [threadIdToDelete, setThreadIdToDelete] = useState<string>();
   const [threadIdToRename, setThreadIdToRename] = useState<string>();
   const [threadNewName, setThreadNewName] = useState<string>();
-  const setThreadHistory = useSetRecoilState(threadHistoryState);
   const apiClient = useContext(ChainlitContext);
+  // Merlin (AST-585): groups are undefined when the server has no chat-groups API; the list then behaves as before.
+  const chatGroups = useRecoilValue(chatGroupsState);
+  const groupThreads = useRecoilValue(groupThreadsState);
+  const sort = useRecoilValue(chatSortState);
+  const setGroupDialog = useSetRecoilState(groupDialogState);
+  const { patchThread, removeThread, moveThread } = useChatOrganization();
   const { config } = useConfig();
   const dataPersistence = config?.dataPersistence;
   const threadSharingReady = Boolean((config as any)?.threadSharing);
@@ -162,15 +179,46 @@ export function ThreadList({
     return bMonth - aMonth;
   };
 
+  const sections = useMemo(
+    () =>
+      chatGroups
+        ? sectionsFor((threadHistory?.threads || []) as SidebarThread[], sort)
+        : threadHistory?.timeGroupedThreads,
+    [
+      chatGroups,
+      threadHistory?.threads,
+      threadHistory?.timeGroupedThreads,
+      sort
+    ]
+  );
+
+  const findThread = (threadId: string): SidebarThread | undefined =>
+    (threadHistory?.threads as SidebarThread[] | undefined)?.find(
+      (t) => t.id === threadId
+    ) ||
+    Object.values(groupThreads)
+      .flatMap((entry) => entry.threads)
+      .find((t) => t.id === threadId);
+
+  const handleMoveThread = (thread: SidebarThread, groupId: string | null) => {
+    // Failures are reported by the API client's error toast.
+    moveThread(thread, groupId).catch(() => undefined);
+  };
+
+  const handleGroupCreated = (group: ChatGroup, moveThreadId?: string) => {
+    const thread = moveThreadId ? findThread(moveThreadId) : undefined;
+    if (thread) handleMoveThread(thread, group.id);
+  };
+
   const sortedTimeGroupKeys = useMemo(() => {
-    if (!threadHistory?.timeGroupedThreads) return [];
+    if (!sections) return [];
     const fixedOrder = [
       'Today',
       'Yesterday',
       'Previous 7 days',
       'Previous 30 days'
     ];
-    return Object.keys(threadHistory.timeGroupedThreads).sort((a, b) => {
+    return Object.keys(sections).sort((a, b) => {
       const aIndex = fixedOrder.indexOf(a);
       const bIndex = fixedOrder.indexOf(b);
       if (aIndex !== -1 && bIndex !== -1) return aIndex - bIndex;
@@ -178,9 +226,9 @@ export function ThreadList({
       if (bIndex !== -1) return 1;
       return sortGroupsByDate(a, b);
     });
-  }, [threadHistory?.timeGroupedThreads]);
+  }, [sections]);
 
-  if (isFetching || (!threadHistory?.timeGroupedThreads && isLoadingMore)) {
+  if (isFetching || (!sections && isLoadingMore)) {
     return (
       <div className="flex items-center justify-center p-2">
         <Loader />
@@ -196,7 +244,7 @@ export function ThreadList({
     );
   }
 
-  if (!threadHistory || size(threadHistory?.timeGroupedThreads) === 0) {
+  if (!threadHistory || (size(sections) === 0 && !chatGroups?.length)) {
     return (
       <Alert variant="info" className="m-3">
         <Translator path="threadHistory.sidebar.empty" />
@@ -219,10 +267,7 @@ export function ThreadList({
         <Translator path="threadHistory.thread.actions.delete.inProgress" />
       ),
       success: () => {
-        setThreadHistory((prev) => ({
-          ...prev,
-          threads: prev?.threads?.filter((t) => t.id !== threadIdToDelete)
-        }));
+        removeThread(threadIdToDelete);
         navigate('/');
         return (
           <Translator path="threadHistory.thread.actions.delete.success" />
@@ -248,22 +293,7 @@ export function ThreadList({
       success: () => {
         setThreadNewName(undefined);
         setThreadIdToRename(undefined);
-        setThreadHistory((prev) => {
-          const next = {
-            ...prev,
-            threads: prev?.threads ? [...prev.threads] : undefined
-          };
-          const threadIndex = next.threads?.findIndex(
-            (t) => t.id === threadIdToRename
-          );
-          if (typeof threadIndex === 'number' && next.threads) {
-            next.threads[threadIndex] = {
-              ...next.threads[threadIndex],
-              name: threadNewName
-            };
-          }
-          return next;
-        });
+        patchThread(threadIdToRename, { name: threadNewName });
         return (
           <div>
             <Translator path="threadHistory.thread.actions.rename.success" />
@@ -291,9 +321,84 @@ export function ThreadList({
       ),
       'Previous 30 days': (
         <Translator path="threadHistory.sidebar.timeframes.previous30days" />
-      )
+      ),
+      [ALL_CHATS_SECTION]: t('threadHistory.sidebar.allChats', 'All chats')
     };
     return labels[group as keyof typeof labels] || group;
+  };
+
+  const renderThread = (thread: SidebarThread) => {
+    const isResumed =
+      idToResume === thread.id && !threadHistory!.currentThreadId;
+    const isSelected =
+      isResumed || threadHistory!.currentThreadId === thread.id;
+    return (
+      <SidebarMenuItem key={thread.id} id={`thread-${thread.id}`}>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Link to={isResumed ? '' : `/thread/${thread.id}`}>
+              <SidebarMenuButton
+                isActive={isSelected}
+                className="relative h-9 group/thread"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  {thread.metadata?.is_shared ? (
+                    <Share2
+                      className="h-4 w-4 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                  <span className="truncate">
+                    {thread.name || (
+                      <Translator path="threadHistory.thread.untitled" />
+                    )}
+                  </span>
+                </span>
+                <div
+                  className={cn(
+                    'absolute w-10 bottom-0 top-0 right-0 bg-gradient-to-l from-[hsl(var(--sidebar-background))] to-transparent'
+                  )}
+                />
+                <ThreadOptions
+                  onDelete={() => setThreadIdToDelete(thread.id)}
+                  onRename={() => {
+                    setThreadIdToRename(thread.id);
+                    setThreadNewName(thread.name);
+                  }}
+                  onShare={
+                    dataPersistence && threadSharingReady
+                      ? () => handleShareThread(thread.id)
+                      : undefined
+                  }
+                  moveToGroup={
+                    chatGroups
+                      ? {
+                          groups: chatGroups,
+                          currentGroupId: groupIdOf(thread),
+                          onMove: (groupId) =>
+                            handleMoveThread(thread, groupId),
+                          onNewGroup: () =>
+                            setGroupDialog({
+                              mode: 'create',
+                              moveThreadId: thread.id
+                            })
+                        }
+                      : undefined
+                  }
+                  className={cn(
+                    'absolute z-20 bottom-0 top-0 right-0 bg-sidebar-accent hover:bg-sidebar-accent hover:text-primary flex opacity-0 group-hover/thread:opacity-100',
+                    isSelected && 'bg-sidebar-accent opacity-100'
+                  )}
+                />
+              </SidebarMenuButton>
+            </Link>
+          </TooltipTrigger>
+          <TooltipContent side="right" align="center">
+            <p>{thread.name}</p>
+          </TooltipContent>
+        </Tooltip>
+      </SidebarMenuItem>
+    );
   };
 
   return (
@@ -373,80 +478,16 @@ export function ThreadList({
         }}
         threadId={threadIdToShare || null}
       />
+      <GroupDialogs onCreated={handleGroupCreated} />
       <TooltipProvider delayDuration={300}>
+        <ChatGroups renderThread={renderThread} />
         {sortedTimeGroupKeys.map((group) => {
-          const items = threadHistory!.timeGroupedThreads![group];
+          const items = sections![group] as SidebarThread[];
           return (
             <SidebarGroup key={group}>
               <SidebarGroupLabel>{getTimeGroupLabel(group)}</SidebarGroupLabel>
               <SidebarGroupContent>
-                <SidebarMenu>
-                  {items.map((thread) => {
-                    const isResumed =
-                      idToResume === thread.id &&
-                      !threadHistory!.currentThreadId;
-                    const isSelected =
-                      isResumed || threadHistory!.currentThreadId === thread.id;
-                    return (
-                      <SidebarMenuItem
-                        key={thread.id}
-                        id={`thread-${thread.id}`}
-                      >
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Link to={isResumed ? '' : `/thread/${thread.id}`}>
-                              <SidebarMenuButton
-                                isActive={isSelected}
-                                className="relative h-9 group/thread"
-                              >
-                                <span className="flex min-w-0 items-center gap-2">
-                                  {thread.metadata?.is_shared ? (
-                                    <Share2
-                                      className="h-4 w-4 shrink-0 text-muted-foreground"
-                                      aria-hidden="true"
-                                    />
-                                  ) : null}
-                                  <span className="truncate">
-                                    {thread.name || (
-                                      <Translator path="threadHistory.thread.untitled" />
-                                    )}
-                                  </span>
-                                </span>
-                                <div
-                                  className={cn(
-                                    'absolute w-10 bottom-0 top-0 right-0 bg-gradient-to-l from-[hsl(var(--sidebar-background))] to-transparent'
-                                  )}
-                                />
-                                <ThreadOptions
-                                  onDelete={() =>
-                                    setThreadIdToDelete(thread.id)
-                                  }
-                                  onRename={() => {
-                                    setThreadIdToRename(thread.id);
-                                    setThreadNewName(thread.name);
-                                  }}
-                                  onShare={
-                                    dataPersistence && threadSharingReady
-                                      ? () => handleShareThread(thread.id)
-                                      : undefined
-                                  }
-                                  className={cn(
-                                    'absolute z-20 bottom-0 top-0 right-0 bg-sidebar-accent hover:bg-sidebar-accent hover:text-primary flex opacity-0 group-hover/thread:opacity-100',
-                                    isSelected &&
-                                      'bg-sidebar-accent opacity-100'
-                                  )}
-                                />
-                              </SidebarMenuButton>
-                            </Link>
-                          </TooltipTrigger>
-                          <TooltipContent side="right" align="center">
-                            <p>{thread.name}</p>
-                          </TooltipContent>
-                        </Tooltip>
-                      </SidebarMenuItem>
-                    );
-                  })}
-                </SidebarMenu>
+                <SidebarMenu>{items.map(renderThread)}</SidebarMenu>
               </SidebarGroupContent>
             </SidebarGroup>
           );
