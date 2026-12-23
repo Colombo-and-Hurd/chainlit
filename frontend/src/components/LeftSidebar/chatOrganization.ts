@@ -2,7 +2,11 @@
 // The server side is Merlin's /chat-groups API; a chat's group is metadata.group_id.
 import { AtomEffect, atom } from 'recoil';
 
-import type { ChainlitAPI, IThread } from '@chainlit/react-client';
+import type {
+  ChainlitAPI,
+  IThread,
+  ThreadHistory
+} from '@chainlit/react-client';
 
 export type ChatSort = 'activity' | 'created' | 'name';
 export const CHAT_SORTS: ChatSort[] = ['activity', 'created', 'name'];
@@ -24,6 +28,8 @@ export interface GroupThreads {
   threads: SidebarThread[];
   nextCursor: number | null;
   loading: boolean;
+  error?: boolean; // the last load failed; the group offers a retry
+  requestId?: number; // the load in progress; a reply for any other load is ignored
 }
 
 interface ThreadSummary {
@@ -70,14 +76,19 @@ export const chatSortState = atom<ChatSort>({
   ]
 });
 
-export const collapsedGroupsState = atom<string[]>({
-  key: 'MerlinCollapsedChatGroups',
+// Groups start collapsed, so that only the ones the user opened are loaded.
+export const openGroupsState = atom<string[]>({
+  key: 'MerlinOpenChatGroups',
   default: [],
   effects: [
-    storedEffect<string[]>('merlin.collapsedChatGroups', (v) =>
-      Array.isArray(v)
-    )
+    storedEffect<string[]>('merlin.openChatGroups', (v) => Array.isArray(v))
   ]
+});
+
+// Raised to make the main list reload from the server.
+export const mainListReloadState = atom<number>({
+  key: 'MerlinMainListReload',
+  default: 0
 });
 
 // undefined until the groups have loaded.
@@ -102,6 +113,75 @@ export const groupDialogState = atom<GroupDialog | undefined>({
   key: 'MerlinChatGroupDialog',
   default: undefined
 });
+
+interface PendingMoves {
+  savedGroupId: string | null;
+  count: number;
+  tail: Promise<void>;
+}
+
+// Chats move on screen before the server has saved the move, and list pages are offsets into lists
+// that a move changes. This keeps the two consistent: a list request waits for unsaved moves, and is
+// sent again if a list changed while it was on its way.
+export class ListSync {
+  private version = 0;
+  private moves = new Map<string, PendingMoves>();
+
+  listsChanged() {
+    this.version++;
+  }
+
+  async settled(): Promise<void> {
+    while (this.moves.size) {
+      await Promise.all([...this.moves.values()].map((m) => m.tail));
+    }
+  }
+
+  async load<T>(request: () => Promise<T>): Promise<T> {
+    for (;;) {
+      await this.settled();
+      const version = this.version;
+      const page = await request();
+      if (version === this.version) return page;
+    }
+  }
+
+  // Moves of one chat are sent in order. `undo` gets the group the server still has, and is only
+  // called when no later move of that chat is waiting.
+  async move(
+    threadId: string,
+    from: string | null,
+    to: string | null,
+    send: () => Promise<void>,
+    undo: (savedGroupId: string | null) => void
+  ): Promise<void> {
+    const pending = this.moves.get(threadId) ?? {
+      savedGroupId: from,
+      count: 0,
+      tail: Promise.resolve()
+    };
+    this.moves.set(threadId, pending);
+    pending.count++;
+    this.listsChanged();
+    const run = pending.tail.then(async () => {
+      try {
+        await send();
+        pending.savedGroupId = to;
+      } catch (error) {
+        if (pending.count === 1) undo(pending.savedGroupId);
+        throw error;
+      } finally {
+        pending.count--;
+        if (!pending.count) this.moves.delete(threadId);
+        this.listsChanged();
+      }
+    });
+    pending.tail = run.catch(() => undefined);
+    await run;
+  }
+}
+
+export const listSync = new ListSync();
 
 async function readData<T>(res: Response): Promise<T> {
   const body = await res.json();
@@ -278,6 +358,28 @@ export function patchThreadInGroups(
   return changed ? next : groups;
 }
 
+// Take a chat out of the main list. With `offsetCursor`, the next page starts one chat earlier,
+// because every chat after the removed one moved up.
+export function removeThreadFromHistory(
+  history: ThreadHistory | undefined,
+  threadId: string,
+  offsetCursor: boolean
+): ThreadHistory | undefined {
+  if (!history?.threads?.some((t) => t.id === threadId)) return history;
+  const { pageInfo } = history;
+  return {
+    ...history,
+    threads: history.threads.filter((t) => t.id !== threadId),
+    pageInfo:
+      offsetCursor && pageInfo?.endCursor
+        ? {
+            ...pageInfo,
+            endCursor: String(Math.max(0, Number(pageInfo.endCursor) - 1))
+          }
+        : pageInfo
+  };
+}
+
 export function removeThreadFromGroups(
   groups: Record<string, GroupThreads>,
   threadId: string
@@ -289,7 +391,9 @@ export function removeThreadFromGroups(
       changed = true;
       next[id] = {
         ...entry,
-        threads: entry.threads.filter((t) => t.id !== threadId)
+        threads: entry.threads.filter((t) => t.id !== threadId),
+        nextCursor:
+          entry.nextCursor == null ? null : Math.max(0, entry.nextCursor - 1)
       };
     } else {
       next[id] = entry;

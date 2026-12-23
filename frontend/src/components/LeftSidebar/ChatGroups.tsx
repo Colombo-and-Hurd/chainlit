@@ -55,9 +55,9 @@ import {
   SidebarThread,
   chatGroupsState,
   chatSortState,
-  collapsedGroupsState,
   groupDialogState,
   groupThreadsState,
+  openGroupsState,
   sortThreads
 } from './chatOrganization';
 import { useChatOrganization } from './useChatOrganization';
@@ -122,18 +122,18 @@ function GroupSection({
   const { t } = useTranslation();
   const sort = useRecoilValue(chatSortState);
   const entry = useRecoilValue(groupThreadsState)[group.id];
-  const [collapsed, setCollapsed] = useRecoilState(collapsedGroupsState);
+  const [openGroups, setOpenGroups] = useRecoilState(openGroupsState);
   const [, setDialog] = useRecoilState(groupDialogState);
   const { loadGroupThreads } = useChatOrganization();
-  const isOpen = !collapsed.includes(group.id);
+  const isOpen = openGroups.includes(group.id);
 
   useEffect(() => {
     if (isOpen && !entry) loadGroupThreads(group.id);
   }, [isOpen, entry, group.id]);
 
   const toggle = () =>
-    setCollapsed((prev) =>
-      isOpen ? [...prev, group.id] : prev.filter((id) => id !== group.id)
+    setOpenGroups((prev) =>
+      isOpen ? prev.filter((id) => id !== group.id) : [...prev, group.id]
     );
 
   const FolderIcon = isOpen ? FolderOpen : Folder;
@@ -203,12 +203,37 @@ function GroupSection({
               <Loader />
             </div>
           ) : null}
-          {entry && !entry.loading && entry.threads.length === 0 ? (
+          {entry?.error ? (
+            <div className="flex items-center gap-1 px-2 py-1 text-xs text-muted-foreground">
+              {t(
+                'threadHistory.groups.loadFailed',
+                'Couldn’t load this group’s chats.'
+              )}
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-7 px-2 text-xs"
+                onClick={() =>
+                  loadGroupThreads(group.id, entry.nextCursor != null)
+                }
+              >
+                {t('threadHistory.groups.retry', 'Retry')}
+              </Button>
+            </div>
+          ) : null}
+          {entry &&
+          !entry.loading &&
+          !entry.error &&
+          entry.threads.length === 0 &&
+          entry.nextCursor == null ? (
             <p className="px-2 py-1 text-xs text-muted-foreground">
               {t('threadHistory.groups.empty', 'No chats in this group yet.')}
             </p>
           ) : null}
-          {entry && !entry.loading && entry.nextCursor != null ? (
+          {entry &&
+          !entry.loading &&
+          !entry.error &&
+          entry.nextCursor != null ? (
             <Button
               variant="ghost"
               size="sm"
@@ -228,7 +253,7 @@ function GroupSection({
 export function GroupDialogs({
   onCreated
 }: {
-  onCreated: (group: ChatGroup, moveThreadId?: string) => Promise<void>;
+  onCreated: (group: ChatGroup, moveThreadId?: string) => void;
 }) {
   const { t } = useTranslation();
   const [dialog, setDialog] = useRecoilState(groupDialogState);
@@ -261,7 +286,8 @@ export function GroupDialogs({
     if (dialog.mode === 'create') {
       run(async () => {
         const group = await createGroup(name.trim());
-        await onCreated(group, dialog.moveThreadId);
+        // Not awaited: the group exists now, so a failed move must not keep this dialog open.
+        onCreated(group, dialog.moveThreadId);
       });
     } else if (dialog.mode === 'rename') {
       run(() => renameGroup(dialog.group.id, name.trim()));

@@ -205,12 +205,9 @@ export function ThreadList({
     moveThread(thread, groupId).catch(() => undefined);
   };
 
-  const handleGroupCreated = async (
-    group: ChatGroup,
-    moveThreadId?: string
-  ) => {
+  const handleGroupCreated = (group: ChatGroup, moveThreadId?: string) => {
     const thread = moveThreadId ? findThread(moveThreadId) : undefined;
-    if (thread) await moveThread(thread, group.id);
+    if (thread) handleMoveThread(thread, group.id);
   };
 
   const sortedTimeGroupKeys = useMemo(() => {
