@@ -1,10 +1,12 @@
 import { uniqBy } from 'lodash';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useRecoilState } from 'recoil';
+import { useRecoilState, useRecoilValue } from 'recoil';
 
 import {
   ChainlitContext,
+  IPageInfo,
+  IThread,
   threadHistoryState,
   useChatMessages
 } from '@chainlit/react-client';
@@ -16,6 +18,12 @@ import {
 } from '@/components/ui/sidebar';
 
 import { ThreadList } from './ThreadList';
+import {
+  chatGroupsState,
+  chatSortState,
+  mainListReloadState
+} from './chatOrganization';
+import { useChatOrganization } from './useChatOrganization';
 
 const BATCH_SIZE = 35;
 let _scrollTop = 0;
@@ -31,6 +39,29 @@ export function ThreadHistory() {
   const [isFetching, setIsFetching] = useState(false);
   const [shouldLoadMore, setShouldLoadMore] = useState(false);
   const prevMessageCountRef = useRef(0);
+  // Merlin (AST-585): with the server's chat-groups API the main list shows ungrouped chats in the
+  // chosen order; without it ('off') the sidebar lists threads exactly as before.
+  const groups = useRecoilValue(chatGroupsState);
+  const sort = useRecoilValue(chatSortState);
+  const [groupsApi, setGroupsApi] = useState<'pending' | 'on' | 'off'>(
+    groups ? 'on' : 'pending'
+  );
+  const { loadGroups, loadMainPage, resetGroupThreads, patchThread } =
+    useChatOrganization();
+  const sortRef = useRef(sort);
+  const reload = useRecoilValue(mainListReloadState);
+  const reloadRef = useRef(reload);
+  const latestFetchRef = useRef(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadGroups().then((available) => {
+      if (!cancelled) setGroupsApi(available ? 'on' : 'off');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Restore scroll position
   useEffect(() => {
@@ -74,7 +105,9 @@ export function ThreadHistory() {
       threadHistory?.threads
     ) {
       const lastMessage = messages[currentCount - 1];
-      if (lastMessage?.type === 'user_message') {
+      if (lastMessage?.type === 'user_message' && groupsApi === 'on') {
+        patchThread(threadId, { lastActivityAt: new Date().toISOString() });
+      } else if (lastMessage?.type === 'user_message') {
         setThreadHistory((prev) => {
           if (!prev?.threads) return prev;
           const threadIndex = prev.threads.findIndex((t) => t.id === threadId);
@@ -103,56 +136,116 @@ export function ThreadHistory() {
     cursor?: string | number,
     isLoadingMore = false
   ) => {
+    // A newer fetch (another sort order, a reload) replaces this one: its reply no longer counts.
+    const fetchId = ++latestFetchRef.current;
+    const isLatest = () => fetchId === latestFetchRef.current;
     try {
       setIsLoadingMore(!!cursor || isLoadingMore);
       setIsFetching(!cursor && !isLoadingMore);
 
-      const { pageInfo, data } = await apiClient.listThreads(
-        { first: BATCH_SIZE, cursor },
-        {}
-      );
+      let pageInfo: IPageInfo;
+      let data: IThread[];
+      if (groupsApi === 'on') {
+        const page = await loadMainPage(!!cursor, BATCH_SIZE);
+        data = page.threads;
+        pageInfo = {
+          hasNextPage: page.nextCursor != null,
+          endCursor:
+            page.nextCursor != null ? String(page.nextCursor) : undefined
+        };
+      } else {
+        ({ pageInfo, data } = await apiClient.listThreads(
+          { first: BATCH_SIZE, cursor },
+          {}
+        ));
+      }
 
+      if (!isLatest()) return;
       setError(undefined);
 
       // Prevent duplicate threads
-      const allThreads = uniqBy(
-        cursor ? threadHistory?.threads?.concat(data) : data,
-        'id'
-      );
-
-      if (allThreads) {
-        setThreadHistory((prev) => ({
-          ...prev,
-          pageInfo,
-          threads: allThreads
-        }));
-      }
+      setThreadHistory((prev) => ({
+        ...prev,
+        pageInfo,
+        threads: uniqBy(
+          cursor ? (prev?.threads || []).concat(data) : data,
+          'id'
+        )
+      }));
     } catch (err) {
+      if (!isLatest()) return;
       setError(err instanceof Error ? err.message : 'Unknown error occurred');
     } finally {
-      setShouldLoadMore(false);
-      setIsLoadingMore(false);
-      setIsFetching(false);
+      if (isLatest()) {
+        setShouldLoadMore(false);
+        setIsLoadingMore(false);
+        setIsFetching(false);
+      }
     }
   };
 
-  // Initial fetch
+  // Initial fetch, once it is known which API lists the threads
   useEffect(() => {
-    if (!isFetching && !threadHistory?.threads && !error) {
+    if (
+      groupsApi !== 'pending' &&
+      !isFetching &&
+      !threadHistory?.threads &&
+      !error
+    ) {
       fetchThreads();
     }
-  }, [isFetching, threadHistory, error]);
+  }, [groupsApi, isFetching, threadHistory, error]);
+
+  // A new sort order reloads the main list and the open groups from the server
+  useEffect(() => {
+    if (sortRef.current === sort) return;
+    sortRef.current = sort;
+    if (groupsApi !== 'on') return;
+    resetGroupThreads();
+    _scrollTop = 0;
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    fetchThreads();
+  }, [sort, groupsApi]);
+
+  // A deleted group's chats are back in the main list
+  useEffect(() => {
+    if (reloadRef.current === reload) return;
+    reloadRef.current = reload;
+    fetchThreads(undefined, true);
+  }, [reload]);
+
+  // Moving chats out can leave a list too short to scroll, so scrolling can't load the rest
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (
+      groupsApi === 'on' &&
+      !isFetching &&
+      !isLoadingMore &&
+      !error &&
+      threadHistory?.pageInfo?.hasNextPage &&
+      el &&
+      el.scrollHeight <= el.clientHeight
+    ) {
+      setShouldLoadMore(true);
+    }
+  }, [groupsApi, isFetching, isLoadingMore, error, threadHistory]);
 
   // Handle infinite scroll
   useEffect(() => {
     if (threadHistory?.pageInfo) {
       const { hasNextPage, endCursor } = threadHistory.pageInfo;
 
-      if (shouldLoadMore && !isLoadingMore && hasNextPage && endCursor) {
+      if (
+        shouldLoadMore &&
+        !isFetching &&
+        !isLoadingMore &&
+        hasNextPage &&
+        endCursor
+      ) {
         fetchThreads(endCursor);
       }
     }
-  }, [shouldLoadMore, isLoadingMore, threadHistory]);
+  }, [shouldLoadMore, isFetching, isLoadingMore, threadHistory]);
 
   return (
     <SidebarContent onScroll={handleScroll} ref={scrollRef}>
