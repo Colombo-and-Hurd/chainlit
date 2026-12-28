@@ -94,6 +94,20 @@ describe('SearchChats', () => {
     expect(screen.getByTestId('path').textContent).toBe('/thread/exact');
   });
 
+  it('shows the part of the summary that matched', async () => {
+    setup(
+      vi.fn(async () =>
+        reply([
+          { ...TITLES[2], summary: 'Visa plan for Nguyen.', keywords: [] }
+        ])
+      )
+    );
+    toggle();
+    await waitFor(() => expect(shown()).toEqual(['Lunch']));
+    type('nguyen');
+    expect(shown()[0]).toContain('Visa plan for Nguyen.');
+  });
+
   it('reloads on reopening and ignores a late older reply', async () => {
     const replies: ((r: Response) => void)[] = [];
     const get = setup(

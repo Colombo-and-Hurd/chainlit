@@ -30,8 +30,9 @@ import {
   ChatMatch,
   ChatSearch,
   ChatTitle,
+  Range,
   fetchChatTitles,
-  nameParts
+  markedParts
 } from './chatSearch';
 
 const RECENT_COUNT = 20;
@@ -39,6 +40,22 @@ const RECENT_COUNT = 20;
 function chatDate({ lastActivityAt, createdAt }: ChatTitle): Date | null {
   const date = new Date(lastActivityAt || createdAt || '');
   return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function Marked({ text, ranges }: { text: string; ranges: Range[] }) {
+  return (
+    <>
+      {markedParts(text, ranges).map((part, i) =>
+        part.matched ? (
+          <mark key={i} className="bg-transparent font-semibold text-primary">
+            {part.text}
+          </mark>
+        ) : (
+          part.text
+        )
+      )}
+    </>
+  );
 }
 
 export default function SearchChats() {
@@ -110,21 +127,19 @@ export default function SearchChats() {
         navigate(`/thread/${match.chat.id}`);
       }}
     >
-      <div className="line-clamp-2 min-w-0 flex-1 break-words">
-        {match.chat.name
-          ? nameParts(match).map((part, i) =>
-              part.matched ? (
-                <mark
-                  key={i}
-                  className="bg-transparent font-semibold text-primary"
-                >
-                  {part.text}
-                </mark>
-              ) : (
-                part.text
-              )
-            )
-          : 'Untitled Conversation'}
+      <div className="min-w-0 flex-1 break-words">
+        <div className="line-clamp-2">
+          {match.chat.name ? (
+            <Marked text={match.chat.name} ranges={match.ranges} />
+          ) : (
+            'Untitled Conversation'
+          )}
+        </div>
+        {match.details ? (
+          <div className="line-clamp-2 text-xs text-muted-foreground">
+            <Marked {...match.details} />
+          </div>
+        ) : null}
       </div>
       {searching ? (
         <span className="ml-2 shrink-0 text-xs text-muted-foreground">

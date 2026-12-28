@@ -6,7 +6,7 @@ import {
   MAX_RESULTS,
   editDistance,
   fold,
-  nameParts
+  markedParts
 } from './chatSearch';
 
 // Listed oldest first, so an order that follows recency is the reverse of the list.
@@ -106,6 +106,40 @@ describe('ChatSearch', () => {
   });
 });
 
+describe('ChatSearch with summaries', () => {
+  const withSummaries = new ChatSearch([
+    {
+      id: 'summary',
+      name: 'hi, can you help me',
+      createdAt: '2026-03-01T00:00:00Z',
+      summary: 'Recommendation letter for Garcia in the EB-2 case.',
+      keywords: ['Maria Garcia', 'IOE0912345678']
+    },
+    { id: 'name', name: 'Garcia', createdAt: '2025-01-01T00:00:00Z' }
+  ]);
+  const ids = (query: string) =>
+    withSummaries.find(query).map((m) => m.chat.id);
+
+  it('finds a chat by its contents, after chats that match by name', () => {
+    expect(ids('garcia')).toEqual(['name', 'summary']);
+    expect(ids('recommendation letter')).toEqual(['summary']);
+    expect(ids('ioe0912345678')).toEqual(['summary']);
+  });
+
+  it('combines words from the name and the summary', () => {
+    const [match] = withSummaries.find('help garcia');
+    expect(match.chat.id).toBe('summary');
+    expect(match.ranges).toHaveLength(1);
+    expect(match.details!.ranges).toHaveLength(1);
+  });
+
+  it('says what matched only when it was not the name', () => {
+    const [byName, bySummary] = withSummaries.find('garcia');
+    expect(byName.details).toBeUndefined();
+    expect(bySummary.details!.text).toContain('Garcia');
+  });
+});
+
 describe('fold and editDistance', () => {
   it('keeps every character in place', () => {
     for (const text of ['Ünïcode', 'İstanbul ﬁx', 'a😀b', '한글']) {
@@ -119,9 +153,9 @@ describe('fold and editDistance', () => {
   });
 });
 
-describe('nameParts', () => {
+describe('markedParts', () => {
   const parts = (query: string, name: string) =>
-    nameParts(new ChatSearch(chats(name)).find(query)[0]);
+    markedParts(name, new ChatSearch(chats(name)).find(query)[0].ranges);
 
   it('marks what matched in the original text', () => {
     expect(parts('nunez', 'For Núñez, now')).toEqual([

@@ -6,6 +6,9 @@ export interface ChatTitle {
   name?: string | null;
   createdAt?: string | null;
   lastActivityAt?: string | null;
+  // An AI summary and search terms, when the server has them for this chat.
+  summary?: string;
+  keywords?: string[];
 }
 
 export type Range = [start: number, end: number];
@@ -13,6 +16,8 @@ export type Range = [start: number, end: number];
 export interface ChatMatch {
   chat: ChatTitle;
   ranges: Range[]; // the matched parts of the name, in order and not overlapping
+  // What matched in the summary and keywords, when the name alone does not explain the result.
+  details?: { text: string; ranges: Range[] };
 }
 
 export const MAX_RESULTS = 50;
@@ -24,6 +29,8 @@ const WHOLE_WORD = 100;
 const WORD_START = 80;
 const INSIDE_WORD = 40;
 const MISSPELLED = 30;
+// A hit in the summary or keywords counts for less than the same hit in the name.
+const DETAILS_WEIGHT = 0.5;
 
 export async function fetchChatTitles(api: ChainlitAPI): Promise<ChatTitle[]> {
   const res = await api.get('/chat-groups/titles');
@@ -73,11 +80,22 @@ export function editDistance(a: string, b: string, limit: number): number {
   return Math.min(last[b.length], limit + 1);
 }
 
-interface IndexedChat {
-  chat: ChatTitle;
+interface IndexedText {
   folded: string;
   words: { text: string; start: number }[];
+}
+
+interface IndexedChat {
+  chat: ChatTitle;
+  name: IndexedText;
+  detailsText: string;
+  details: IndexedText;
   time: number;
+}
+
+function indexText(text: string): IndexedText {
+  const folded = fold(text);
+  return { folded, words: wordsOf(folded) };
 }
 
 interface Hit {
@@ -85,7 +103,7 @@ interface Hit {
   range: Range;
 }
 
-function directHit(term: string, { folded, words }: IndexedChat): Hit | null {
+function directHit(term: string, { folded, words }: IndexedText): Hit | null {
   let prefix: Hit | null = null;
   for (const { text, start } of words) {
     if (text === term) {
@@ -101,7 +119,7 @@ function directHit(term: string, { folded, words }: IndexedChat): Hit | null {
   return at < 0 ? null : { score: INSIDE_WORD, range: [at, at + term.length] };
 }
 
-function misspelledHit(term: string, { words }: IndexedChat): Hit | null {
+function misspelledHit(term: string, { words }: IndexedText): Hit | null {
   // Numbers are case or form numbers: one digit off is a different one.
   if (term.length < 4 || /\p{N}/u.test(term)) return null;
   const limit = term.length < 8 ? 1 : 2;
@@ -134,9 +152,17 @@ export class ChatSearch {
   constructor(titles: ChatTitle[]) {
     this.chats = titles
       .map((chat) => {
-        const folded = fold(chat.name || '');
         const time = Date.parse(chat.lastActivityAt || chat.createdAt || '');
-        return { chat, folded, words: wordsOf(folded), time: time || 0 };
+        const detailsText = [chat.summary, chat.keywords?.join(', ')]
+          .filter(Boolean)
+          .join(' · ');
+        return {
+          chat,
+          name: indexText(chat.name || ''),
+          detailsText,
+          details: indexText(detailsText),
+          time: time || 0
+        };
       })
       .sort((a, b) => b.time - a.time);
   }
@@ -156,8 +182,8 @@ export class ChatSearch {
         .map((w) => w.text)
         .join(' +')})`
     );
-    const orMisspelled = (term: string, chat: IndexedChat) =>
-      directHit(term, chat) || misspelledHit(term, chat);
+    const orMisspelled = (term: string, text: IndexedText) =>
+      directHit(term, text) || misspelledHit(term, text);
 
     for (const [hitFor, needed] of [
       [directHit, terms.length],
@@ -166,65 +192,88 @@ export class ChatSearch {
     ] as const) {
       const found: (ChatMatch & { score: number })[] = [];
       for (const chat of this.chats) {
-        const hits = terms
-          .map((term) => hitFor(term, chat))
-          .filter((hit): hit is Hit => hit !== null);
-        if (hits.length < needed) continue;
-        let score = hits.reduce((sum, h) => sum + h.score, 0) / terms.length;
-        let ranges = hits.map((h) => h.range);
-        const together = phrase.exec(chat.folded);
+        const inName: Range[] = [];
+        const inDetails: Range[] = [];
+        let matched = 0;
+        let score = 0;
+        for (const term of terms) {
+          const name = hitFor(term, chat.name);
+          const details = name ? null : hitFor(term, chat.details);
+          if (name) inName.push(name.range);
+          if (details) inDetails.push(details.range);
+          if (name || details) matched++;
+          score += name?.score ?? (details?.score ?? 0) * DETAILS_WEIGHT;
+        }
+        if (matched < needed) continue;
+        score /= terms.length;
+
+        const together = phrase.exec(chat.name.folded);
+        let ranges = inName;
         if (together) {
+          const { folded } = chat.name;
           const start = together.index + together[1].length;
           const end = start + together[2].length;
           ranges = [[start, end]];
-          const before = chat.folded.slice(0, start).trim();
-          const after = chat.folded.slice(end);
+          const before = folded.slice(0, start).trim();
+          const after = folded.slice(end);
           // Less when it stops inside a word: "i-140" is not quite "I-1400".
           const wholeWords = !after || after[0] === ' ';
           score += (wholeWords ? 20 : 10) + (before ? 0 : 5);
           if (!before && !after.trim()) score += 20;
+        } else if (inDetails.length && phrase.test(chat.details.folded)) {
+          score += 10;
         }
-        // Between equal hits, the name that is mostly the query beats a long first message.
-        const nameLength = chat.words.reduce((n, w) => n + w.text.length, 0);
-        const queryLength = terms.join('').length;
-        score += 10 * Math.min(1, queryLength / nameLength);
-        found.push({ chat: chat.chat, ranges: mergeRanges(ranges), score });
+        if (inName.length) {
+          // Between equal hits, the name that is mostly the query beats a long first message.
+          const nameLength = chat.name.words.reduce(
+            (n, w) => n + w.text.length,
+            0
+          );
+          score += 10 * Math.min(1, terms.join('').length / nameLength);
+        }
+        found.push({
+          chat: chat.chat,
+          ranges: mergeRanges(ranges),
+          details: inDetails.length
+            ? { text: chat.detailsText, ranges: mergeRanges(inDetails) }
+            : undefined,
+          score
+        });
       }
       if (found.length) {
         return found
           .sort((a, b) => b.score - a.score)
           .slice(0, MAX_RESULTS)
-          .map(({ chat, ranges }) => ({ chat, ranges }));
+          .map(({ chat, ranges, details }) => ({ chat, ranges, details }));
       }
     }
     return [];
   }
 }
 
-// The name cut into matched and unmatched parts. A name whose first match is too far along to be
-// seen starts shortly before that match.
-export function nameParts({
-  chat,
-  ranges
-}: ChatMatch): { text: string; matched: boolean }[] {
-  const name = chat.name || '';
+// A text cut into matched and unmatched parts. A text whose first match is too far along to be seen
+// starts shortly before that match.
+export function markedParts(
+  text: string,
+  ranges: Range[]
+): { text: string; matched: boolean }[] {
   let position = 0;
   const parts: { text: string; matched: boolean }[] = [];
   if (ranges.length && ranges[0][1] > VISIBLE_CHARS) {
     const wanted = Math.max(0, ranges[0][0] - SNIPPET_LEAD);
-    const space = name.slice(wanted, ranges[0][0]).search(/\s/);
+    const space = text.slice(wanted, ranges[0][0]).search(/\s/);
     position = space < 0 ? wanted : wanted + space + 1;
     parts.push({ text: '…', matched: false });
   }
   for (const [start, end] of ranges) {
     if (start > position) {
-      parts.push({ text: name.slice(position, start), matched: false });
+      parts.push({ text: text.slice(position, start), matched: false });
     }
-    parts.push({ text: name.slice(start, end), matched: true });
+    parts.push({ text: text.slice(start, end), matched: true });
     position = end;
   }
-  if (position < name.length) {
-    parts.push({ text: name.slice(position), matched: false });
+  if (position < text.length) {
+    parts.push({ text: text.slice(position), matched: false });
   }
   return parts;
 }
