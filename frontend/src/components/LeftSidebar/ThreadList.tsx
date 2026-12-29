@@ -3,8 +3,8 @@ import { size } from 'lodash';
 import { Share2 } from 'lucide-react';
 import { useContext, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useNavigate } from 'react-router-dom';
-import { useRecoilValue, useSetRecoilState } from 'recoil';
+import { Link } from 'react-router-dom';
+import { useRecoilState, useRecoilValue, useSetRecoilState } from 'recoil';
 import { toast } from 'sonner';
 
 import {
@@ -65,10 +65,12 @@ import {
   SidebarThread,
   chatGroupsState,
   chatSortState,
+  deletedThreadsState,
   groupDialogState,
   groupIdOf,
   groupThreadsState,
-  sectionsFor
+  sectionsFor,
+  sectionsWithout
 } from './chatOrganization';
 import { useChatOrganization } from './useChatOrganization';
 
@@ -86,7 +88,6 @@ export function ThreadList({
   isLoadingMore
 }: ThreadListProps) {
   const { t } = useTranslation();
-  const navigate = useNavigate();
   const { idToResume } = useChatSession();
   const { clear } = useChatInteract();
   const { threadId: currentThreadId } = useChatMessages();
@@ -98,6 +99,8 @@ export function ThreadList({
   const chatGroups = useRecoilValue(chatGroupsState);
   const groupThreads = useRecoilValue(groupThreadsState);
   const sort = useRecoilValue(chatSortState);
+  const [deletedThreads, setDeletedThreads] =
+    useRecoilState(deletedThreadsState);
   const setGroupDialog = useSetRecoilState(groupDialogState);
   const { patchThread, removeThread, moveThread } = useChatOrganization();
   const { config } = useConfig();
@@ -181,14 +184,20 @@ export function ThreadList({
 
   const sections = useMemo(
     () =>
-      chatGroups
-        ? sectionsFor((threadHistory?.threads || []) as SidebarThread[], sort)
-        : threadHistory?.timeGroupedThreads,
+      sectionsWithout(
+        chatGroups
+          ? sectionsFor((threadHistory?.threads || []) as SidebarThread[], sort)
+          : (threadHistory?.timeGroupedThreads as
+              | Record<string, SidebarThread[]>
+              | undefined),
+        deletedThreads
+      ),
     [
       chatGroups,
       threadHistory?.threads,
       threadHistory?.timeGroupedThreads,
-      sort
+      sort,
+      deletedThreads
     ]
   );
 
@@ -254,6 +263,8 @@ export function ThreadList({
 
   const handleDeleteThread = async () => {
     if (!threadIdToDelete) return;
+    // Together with clear(), so that the thread page leaves the chat instead of loading it again.
+    setDeletedThreads((prev) => [...prev, threadIdToDelete]);
     if (
       threadIdToDelete === idToResume ||
       threadIdToDelete === currentThreadId
@@ -268,12 +279,14 @@ export function ThreadList({
       ),
       success: () => {
         removeThread(threadIdToDelete);
-        navigate('/');
         return (
           <Translator path="threadHistory.thread.actions.delete.success" />
         );
       },
       error: (err) => {
+        setDeletedThreads((prev) =>
+          prev.filter((id) => id !== threadIdToDelete)
+        );
         if (err instanceof ClientError) {
           return <span>{err.message}</span>;
         } else {
@@ -328,6 +341,7 @@ export function ThreadList({
   };
 
   const renderThread = (thread: SidebarThread) => {
+    if (deletedThreads.includes(thread.id)) return null;
     const isResumed =
       idToResume === thread.id && !threadHistory!.currentThreadId;
     const isSelected =

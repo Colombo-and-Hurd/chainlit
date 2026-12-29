@@ -103,6 +103,13 @@ export const groupThreadsState = atom<Record<string, GroupThreads>>({
   default: {}
 });
 
+// Chats the user deleted in this visit. The server lists a chat until its delete is done, which can take
+// a long time, so these stay out of sight from the click on. A chat leaves the list if its delete fails.
+export const deletedThreadsState = atom<string[]>({
+  key: 'MerlinDeletedThreads',
+  default: []
+});
+
 // The group dialog: create (optionally moving a chat into the new group) or rename.
 export type GroupDialog =
   | { mode: 'create'; moveThreadId?: string }
@@ -332,6 +339,21 @@ export function sectionsFor(
     (sections[key] ??= []).push(thread);
   }
   return sections;
+}
+
+export function sectionsWithout<T extends IThread>(
+  sections: Record<string, T[]> | undefined,
+  threadIds: string[]
+): Record<string, T[]> | undefined {
+  if (!sections || !threadIds.length) return sections;
+  return Object.fromEntries(
+    Object.entries(sections)
+      .map(([key, threads]): [string, T[]] => [
+        key,
+        threads.filter((t) => !threadIds.includes(t.id))
+      ])
+      .filter(([, threads]) => threads.length)
+  );
 }
 
 export function patchThreadIn<T extends SidebarThread>(
