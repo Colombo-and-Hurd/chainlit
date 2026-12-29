@@ -140,6 +140,30 @@ describe('ChatSearch with summaries', () => {
   });
 });
 
+describe('accents stored as separate characters', () => {
+  const split = (text: string) => text.normalize('NFD');
+  const marked = (text: string, ranges: [number, number][]) =>
+    markedParts(text, ranges)
+      .filter((part) => part.matched)
+      .map((part) => part.text);
+
+  it.each(['nunez', 'núñez', split('núñez')])('finds the name with %j', (q) => {
+    const [match] = new ChatSearch(chats(split('Carta de José Núñez'))).find(q);
+    expect(marked(match.chat.name!, match.ranges)).toEqual(['Núñez']);
+  });
+
+  it('finds and marks it in the summary and keywords', () => {
+    const [chat] = chats('Untitled');
+    const [match] = new ChatSearch([
+      { ...chat, summary: split('Letter for José'), keywords: [split('Núñez')] }
+    ]).find('jose nunez');
+    expect(marked(match.details!.text, match.details!.ranges)).toEqual([
+      'José',
+      'Núñez'
+    ]);
+  });
+});
+
 describe('fold and editDistance', () => {
   it('keeps every character in place', () => {
     for (const text of ['Ünïcode', 'İstanbul ﬁx', 'a😀b', '한글']) {

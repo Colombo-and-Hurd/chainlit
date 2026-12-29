@@ -37,6 +37,9 @@ export async function fetchChatTitles(api: ChainlitAPI): Promise<ChatTitle[]> {
   return (await res.json()).data.threads;
 }
 
+// Text can hold an accent as a separate character (names from Mac files do); join it to its letter first.
+const joinAccents = (text: string) => text.normalize('NFC');
+
 // Lower case, no accents, punctuation as spaces. Keeps every character at its place, so that a
 // match in the folded text is the same range in the name.
 export function fold(text: string): string {
@@ -151,11 +154,13 @@ export class ChatSearch {
 
   constructor(titles: ChatTitle[]) {
     this.chats = titles
-      .map((chat) => {
+      .map((title) => {
+        // The joined text is also the one shown, so that the matched ranges fit it.
+        const chat = { ...title, name: title.name && joinAccents(title.name) };
         const time = Date.parse(chat.lastActivityAt || chat.createdAt || '');
-        const detailsText = [chat.summary, chat.keywords?.join(', ')]
-          .filter(Boolean)
-          .join(' · ');
+        const detailsText = joinAccents(
+          [chat.summary, chat.keywords?.join(', ')].filter(Boolean).join(' · ')
+        );
         return {
           chat,
           name: indexText(chat.name || ''),
@@ -174,14 +179,11 @@ export class ChatSearch {
   // Best match first; equally good matches keep the most recent first. Chats with every term come
   // back alone when there are any, then chats with every term allowing for typos, then with some terms.
   find(query: string): ChatMatch[] {
-    const terms = [...new Set(wordsOf(fold(query)).map((w) => w.text))];
+    const words = wordsOf(fold(joinAccents(query))).map((w) => w.text);
+    const terms = [...new Set(words)];
     if (!terms.length) return [];
     // Terms hold only letters and digits, so they are safe in a pattern.
-    const phrase = new RegExp(
-      `(^| )(${wordsOf(fold(query))
-        .map((w) => w.text)
-        .join(' +')})`
-    );
+    const phrase = new RegExp(`(^| )(${words.join(' +')})`);
     const orMisspelled = (term: string, text: IndexedText) =>
       directHit(term, text) || misspelledHit(term, text);
 
