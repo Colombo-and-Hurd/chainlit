@@ -1,10 +1,9 @@
 import _ from 'lodash';
-import { useContext, useEffect, useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { toast } from 'sonner';
 
-import { ChainlitContext, IThread } from '@chainlit/react-client';
+import { ChainlitContext } from '@chainlit/react-client';
 
 import { Loader } from '@/components/Loader';
 import { Search } from '@/components/icons/Search';
@@ -27,46 +26,84 @@ import {
 import { Translator } from 'components/i18n';
 
 import { Kbd } from '../Kbd';
+import {
+  ChatMatch,
+  ChatSearch,
+  ChatTitle,
+  Range,
+  fetchChatTitles,
+  markedParts
+} from './chatSearch';
+
+const RECENT_COUNT = 20;
+
+function chatDate({ lastActivityAt, createdAt }: ChatTitle): Date | null {
+  const date = new Date(lastActivityAt || createdAt || '');
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function Marked({ text, ranges }: { text: string; ranges: Range[] }) {
+  return (
+    <>
+      {markedParts(text, ranges).map((part, i) =>
+        part.matched ? (
+          <mark key={i} className="bg-transparent font-semibold text-primary">
+            {part.text}
+          </mark>
+        ) : (
+          part.text
+        )
+      )}
+    </>
+  );
+}
 
 export default function SearchChats() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [threads, setThreads] = useState<IThread[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [search, setSearch] = useState<ChatSearch>();
+  const [failed, setFailed] = useState(false);
+  const latestLoad = useRef(0);
 
   const apiClient = useContext(ChainlitContext);
 
-  // Debounced search function
-  const debouncedSearch = useMemo(
-    () =>
-      _.debounce(async (query: string) => {
-        setLoading(true);
-        try {
-          const { data } = await apiClient.listThreads(
-            { first: 20, cursor: undefined },
-            { search: query || undefined }
-          );
-          setThreads(data || []);
-        } catch (error) {
-          toast.error('Error fetching threads: ' + error);
-        } finally {
-          setLoading(false);
-        }
-      }, 300),
-    [apiClient]
+  // Merlin (AST-587): the titles load once each time the dialog opens, and are ranked here while the
+  // user types. When reopened, the previous titles are used until the new ones arrive.
+  useEffect(() => {
+    if (!open) return;
+    const load = ++latestLoad.current;
+    setFailed(false);
+    fetchChatTitles(apiClient).then(
+      (titles) => {
+        if (load === latestLoad.current) setSearch(new ChatSearch(titles));
+      },
+      () => {
+        if (load === latestLoad.current) setFailed(true);
+      }
+    );
+  }, [open, apiClient]);
+
+  const searching = searchQuery.trim() !== '';
+  const matches = useMemo(
+    () => (search && searching ? search.find(searchQuery) : []),
+    [search, searching, searchQuery]
   );
 
-  // Group threads by month and year
-  const groupedThreads = useMemo(() => {
-    return _.groupBy(threads, (thread) => {
-      const date = new Date(thread.createdAt);
-      return `${date.toLocaleString('default', {
-        month: 'long'
-      })} ${date.getFullYear()}`;
-    });
-  }, [threads]);
+  // Before anything is typed: the latest chats, by month
+  const recentByMonth = useMemo(
+    () =>
+      _.groupBy(
+        search?.recent(RECENT_COUNT) || [],
+        (chat) =>
+          chatDate(chat)?.toLocaleString('default', {
+            month: 'long',
+            year: 'numeric'
+          }) || ''
+      ),
+    [search]
+  );
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -80,12 +117,37 @@ export default function SearchChats() {
     return () => document.removeEventListener('keydown', down);
   }, []);
 
-  useEffect(() => {
-    debouncedSearch(searchQuery);
-    return () => {
-      debouncedSearch.cancel();
-    };
-  }, [searchQuery, debouncedSearch]);
+  const renderChat = (match: ChatMatch) => (
+    <CommandItem
+      className="cursor-pointer"
+      key={match.chat.id}
+      value={match.chat.id}
+      onSelect={() => {
+        setOpen(false);
+        navigate(`/thread/${match.chat.id}`);
+      }}
+    >
+      <div className="min-w-0 flex-1 break-words">
+        <div className="line-clamp-2">
+          {match.chat.name ? (
+            <Marked text={match.chat.name} ranges={match.ranges} />
+          ) : (
+            'Untitled Conversation'
+          )}
+        </div>
+        {match.details ? (
+          <div className="line-clamp-2 text-xs text-muted-foreground">
+            <Marked {...match.details} />
+          </div>
+        ) : null}
+      </div>
+      {searching ? (
+        <span className="ml-2 shrink-0 text-xs text-muted-foreground">
+          {chatDate(match.chat)?.toLocaleDateString()}
+        </span>
+      ) : null}
+    </CommandItem>
+  );
 
   return (
     <>
@@ -110,7 +172,7 @@ export default function SearchChats() {
           </TooltipContent>
         </Tooltip>
       </TooltipProvider>
-      <CommandDialog open={open} onOpenChange={setOpen}>
+      <CommandDialog open={open} onOpenChange={setOpen} shouldFilter={false}>
         <DialogTitle className="sr-only">
           {t('threadHistory.sidebar.filters.search')}
         </DialogTitle>
@@ -120,37 +182,26 @@ export default function SearchChats() {
           onValueChange={setSearchQuery}
         />
         <CommandList className="h-[300px] overflow-y-auto">
-          {loading ? (
+          {!search ? (
             <CommandEmpty className="p-4 flex items-center justify-center">
-              <Loader />
+              {failed ? (
+                'Could not load your chats. Close the search and try again.'
+              ) : (
+                <Loader />
+              )}
             </CommandEmpty>
-          ) : Object.keys(groupedThreads).length === 0 ? (
+          ) : searching && matches.length ? (
+            <CommandGroup>{matches.map(renderChat)}</CommandGroup>
+          ) : !searching && Object.keys(recentByMonth).length ? (
+            Object.entries(recentByMonth).map(([month, chats]) => (
+              <CommandGroup key={month} heading={month}>
+                {chats.map((chat) => renderChat({ chat, ranges: [] }))}
+              </CommandGroup>
+            ))
+          ) : (
             <CommandEmpty>
               <Translator path="threadHistory.sidebar.empty" />
             </CommandEmpty>
-          ) : (
-            Object.entries(groupedThreads).map(([monthYear, monthThreads]) => (
-              <CommandGroup
-                key={`${searchQuery}-${monthYear}`}
-                heading={monthYear}
-              >
-                {monthThreads.map((thread) => (
-                  <CommandItem
-                    className="cursor-pointer"
-                    key={`${searchQuery}-${thread.id}`}
-                    value={`${searchQuery}-${thread.id}`}
-                    onSelect={() => {
-                      setOpen(false);
-                      navigate(`/thread/${thread.id}`);
-                    }}
-                  >
-                    <div className="line-clamp-2">
-                      {thread.name || 'Untitled Conversation'}
-                    </div>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            ))
           )}
         </CommandList>
       </CommandDialog>
