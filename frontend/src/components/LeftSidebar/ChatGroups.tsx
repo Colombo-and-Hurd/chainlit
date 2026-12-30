@@ -50,6 +50,7 @@ import {
   SidebarMenuItem
 } from '@/components/ui/sidebar';
 
+import { useChatDropTarget } from './chatDrag';
 import {
   ChatGroup,
   SidebarThread,
@@ -64,9 +65,10 @@ import { useChatOrganization } from './useChatOrganization';
 
 interface ChatGroupsProps {
   renderThread: (thread: SidebarThread) => ReactNode;
+  onDropChat: (threadId: string, groupId: string | null) => void;
 }
 
-export function ChatGroups({ renderThread }: ChatGroupsProps) {
+export function ChatGroups({ renderThread, onDropChat }: ChatGroupsProps) {
   const { t } = useTranslation();
   const groups = useRecoilValue(chatGroupsState);
   const [, setDialog] = useRecoilState(groupDialogState);
@@ -94,7 +96,7 @@ export function ChatGroups({ renderThread }: ChatGroupsProps) {
             <p className="px-2 py-1 text-xs text-muted-foreground">
               {t(
                 'threadHistory.groups.emptyList',
-                'Create a group with +, then use a chat’s ⋯ menu to move it in.'
+                'Create a group with +, then drag chats in or use a chat’s ⋯ menu.'
               )}
             </p>
           ) : (
@@ -103,6 +105,7 @@ export function ChatGroups({ renderThread }: ChatGroupsProps) {
                 key={group.id}
                 group={group}
                 renderThread={renderThread}
+                onDropChat={onDropChat}
               />
             ))
           )}
@@ -114,17 +117,16 @@ export function ChatGroups({ renderThread }: ChatGroupsProps) {
 
 function GroupSection({
   group,
-  renderThread
-}: {
-  group: ChatGroup;
-  renderThread: (thread: SidebarThread) => ReactNode;
-}) {
+  renderThread,
+  onDropChat
+}: ChatGroupsProps & { group: ChatGroup }) {
   const { t } = useTranslation();
   const sort = useRecoilValue(chatSortState);
   const entry = useRecoilValue(groupThreadsState)[group.id];
   const [openGroups, setOpenGroups] = useRecoilState(openGroupsState);
   const [, setDialog] = useRecoilState(groupDialogState);
   const { loadGroupThreads } = useChatOrganization();
+  const { isOver, dropProps } = useChatDropTarget(group.id, onDropChat);
   const isOpen = openGroups.includes(group.id);
 
   useEffect(() => {
@@ -139,7 +141,14 @@ function GroupSection({
   const FolderIcon = isOpen ? FolderOpen : Folder;
 
   return (
-    <SidebarMenuItem id={`chat-group-${group.id}`}>
+    <SidebarMenuItem
+      id={`chat-group-${group.id}`}
+      className={cn(
+        'rounded-md',
+        isOver && 'bg-sidebar-accent ring-2 ring-sidebar-ring'
+      )}
+      {...dropProps}
+    >
       <SidebarMenuButton
         onClick={toggle}
         aria-expanded={isOpen}

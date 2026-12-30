@@ -60,6 +60,11 @@ import { Translator } from '../i18n';
 import { ChatGroups, GroupDialogs } from './ChatGroups';
 import ThreadOptions from './ThreadOptions';
 import {
+  useChatDragSource,
+  useChatDropTarget,
+  useDragCleanup
+} from './chatDrag';
+import {
   ALL_CHATS_SECTION,
   ChatGroup,
   SidebarThread,
@@ -219,6 +224,15 @@ export function ThreadList({
     if (thread) handleMoveThread(thread, group.id);
   };
 
+  const handleDropChat = (threadId: string, groupId: string | null) => {
+    const thread = findThread(threadId);
+    if (thread) handleMoveThread(thread, groupId);
+  };
+
+  const dragSource = useChatDragSource();
+  const mainList = useChatDropTarget(null, handleDropChat);
+  useDragCleanup();
+
   const sortedTimeGroupKeys = useMemo(() => {
     if (!sections) return [];
     const fixedOrder = [
@@ -350,7 +364,10 @@ export function ThreadList({
       <SidebarMenuItem key={thread.id} id={`thread-${thread.id}`}>
         <Tooltip>
           <TooltipTrigger asChild>
-            <Link to={isResumed ? '' : `/thread/${thread.id}`}>
+            <Link
+              to={isResumed ? '' : `/thread/${thread.id}`}
+              {...(chatGroups ? dragSource(thread) : {})}
+            >
               <SidebarMenuButton
                 isActive={isSelected}
                 className="relative h-9 group/thread"
@@ -494,18 +511,36 @@ export function ThreadList({
       />
       <GroupDialogs onCreated={handleGroupCreated} />
       <TooltipProvider delayDuration={300}>
-        <ChatGroups renderThread={renderThread} />
-        {sortedTimeGroupKeys.map((group) => {
-          const items = sections![group] as SidebarThread[];
-          return (
-            <SidebarGroup key={group}>
-              <SidebarGroupLabel>{getTimeGroupLabel(group)}</SidebarGroupLabel>
-              <SidebarGroupContent>
-                <SidebarMenu>{items.map(renderThread)}</SidebarMenu>
-              </SidebarGroupContent>
-            </SidebarGroup>
-          );
-        })}
+        <ChatGroups renderThread={renderThread} onDropChat={handleDropChat} />
+        <div id="ungrouped-chats" {...mainList.dropProps}>
+          {mainList.accepts ? (
+            <p
+              className={cn(
+                'mx-2 rounded-md border border-dashed border-sidebar-border px-2 py-2 text-center text-xs text-muted-foreground',
+                mainList.isOver &&
+                  'border-sidebar-ring bg-sidebar-accent text-sidebar-accent-foreground'
+              )}
+            >
+              {t(
+                'threadHistory.groups.dropToRemove',
+                'Drop here to remove from the group'
+              )}
+            </p>
+          ) : null}
+          {sortedTimeGroupKeys.map((group) => {
+            const items = sections![group] as SidebarThread[];
+            return (
+              <SidebarGroup key={group}>
+                <SidebarGroupLabel>
+                  {getTimeGroupLabel(group)}
+                </SidebarGroupLabel>
+                <SidebarGroupContent>
+                  <SidebarMenu>{items.map(renderThread)}</SidebarMenu>
+                </SidebarGroupContent>
+              </SidebarGroup>
+            );
+          })}
+        </div>
       </TooltipProvider>
       {isLoadingMore ? (
         <div className="flex items-center justify-center p-2">
