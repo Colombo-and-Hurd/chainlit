@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
-import { useLocation, useParams } from 'react-router-dom';
-import { useSetRecoilState } from 'recoil';
+import { Navigate, useLocation, useParams } from 'react-router-dom';
+import { useRecoilValue, useSetRecoilState } from 'recoil';
 
 import Page from 'pages/Page';
 
@@ -11,6 +11,7 @@ import {
 } from '@chainlit/react-client';
 
 import AutoResumeThread from '@/components/AutoResumeThread';
+import { deletedThreadsState } from '@/components/LeftSidebar/chatOrganization';
 import { Loader } from '@/components/Loader';
 import { ReadOnlyThread } from '@/components/ReadOnlyThread';
 import Chat from '@/components/chat';
@@ -23,6 +24,7 @@ export default function ThreadPage() {
   const setThreadHistory = useSetRecoilState(threadHistoryState);
 
   const { threadId } = useChatMessages();
+  const deletedThreads = useRecoilValue(deletedThreadsState);
 
   const isCurrentThread = threadId === id;
 
@@ -32,6 +34,8 @@ export default function ThreadPage() {
       return { ...prev, currentThreadId: id };
     });
   }, [id]);
+
+  if (id && deletedThreads.includes(id)) return <Navigate to="/" replace />;
 
   const isSharedRoute = location.pathname.startsWith('/share/');
 

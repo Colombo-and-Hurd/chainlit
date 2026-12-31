@@ -26,13 +26,14 @@ export class ClientError extends Error {
   detail?: string;
 
   constructor(message: string, status: number, detail?: string) {
-    super(message);
+    // HTTP/2 answers carry no status text, so the message would be empty.
+    super(message || detail || `Error ${status}`);
     this.status = status;
     this.detail = detail;
   }
 
   toString() {
-    if (this.detail) {
+    if (this.detail && this.detail !== this.message) {
       return `${this.message}: ${this.detail}`;
     } else {
       return this.message;
@@ -75,7 +76,8 @@ export class APIBase {
   ): Promise<string | undefined> {
     try {
       const body = await res.json();
-      return body?.detail;
+      // A validation error sends a list here, not a text.
+      return typeof body?.detail === 'string' ? body.detail : undefined;
     } catch (error: any) {
       console.error('Unable to parse error response', error);
     }
