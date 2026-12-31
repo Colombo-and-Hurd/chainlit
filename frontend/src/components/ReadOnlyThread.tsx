@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 
 import {
   ChainlitContext,
+  ClientError,
   IAction,
   IFeedback,
   IMessageElement,
@@ -66,7 +67,12 @@ const ReadOnlyThread = ({ id }: Props) => {
   useEffect(() => {
     if (threadError) {
       navigate('/');
-      toast.error('Failed to load thread: ' + threadError.message);
+      const isGone =
+        threadError instanceof ClientError && threadError.status === 404;
+      toast.error(
+        'Failed to load thread: ' +
+          (isGone ? 'Chat no longer available' : threadError.message)
+      );
     }
   }, [threadError]);
 
