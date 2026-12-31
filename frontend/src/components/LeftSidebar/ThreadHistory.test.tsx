@@ -349,6 +349,86 @@ describe('moving chats', () => {
   });
 });
 
+describe('dragging chats', () => {
+  const row = (id: string) =>
+    document.querySelector<HTMLElement>(`#thread-${id} a`)!;
+  const data = () => ({ setData: vi.fn(), dropEffect: 'none' });
+  const pickUp = async (id: string) => {
+    fireEvent.dragStart(row(id), { dataTransfer: data() });
+    await pause(5);
+  };
+  const dropOn = async (target: HTMLElement) => {
+    const allowed = !fireEvent.dragOver(target, { dataTransfer: data() });
+    // Browsers send no drop to a target that did not accept the dragover.
+    if (allowed) fireEvent.drop(target, { dataTransfer: data() });
+    await pause(5);
+    return allowed;
+  };
+  const mainList = () => document.getElementById('ungrouped-chats')!;
+  const hint = () => screen.queryByText('Drop here to remove from the group');
+
+  it('moves a chat into a closed group', async () => {
+    const server = new FakeServer(3, ['Smith']);
+    show(server);
+    await waitFor(() => expect(mainIds()).toHaveLength(3));
+    await pickUp('c01');
+    expect(hint()).toBeNull();
+    expect(await dropOn(groupEl('smith'))).toBe(true);
+    expect(mainIds()).toEqual(['c00', 'c02']);
+    expect(server.chats[1].group).toBe('smith');
+  });
+
+  it('moves a chat dropped on another chat of an open group', async () => {
+    const server = new FakeServer(3, ['Smith']);
+    server.chats[0].group = 'smith';
+    show(server);
+    await waitFor(() => expect(mainIds()).toHaveLength(2));
+    openGroup('Smith');
+    await waitFor(() => expect(idsIn(groupEl('smith'))).toEqual(['c00']));
+    await pickUp('c01');
+    await dropOn(row('c00'));
+    expect(idsIn(groupEl('smith')).sort()).toEqual(['c00', 'c01']);
+    expect(server.chats[1].group).toBe('smith');
+  });
+
+  it('takes a chat out of its group, also when the main list is empty', async () => {
+    const server = new FakeServer(1, ['Smith']);
+    server.chats[0].group = 'smith';
+    show(server);
+    openGroup(await screen.findByText('Smith').then(() => 'Smith'));
+    await waitFor(() => expect(idsIn(groupEl('smith'))).toEqual(['c00']));
+    await pickUp('c00');
+    expect(hint()).not.toBeNull();
+    expect(await dropOn(mainList())).toBe(true);
+    expect(mainIds()).toEqual(['c00']);
+    expect(server.chats[0].group).toBeNull();
+    expect(hint()).toBeNull();
+  });
+
+  it('refuses a drop where the chat already is, and anything that is not a chat', async () => {
+    const server = new FakeServer(3, ['Smith']);
+    show(server);
+    await waitFor(() => expect(mainIds()).toHaveLength(3));
+    expect(await dropOn(groupEl('smith'))).toBe(false);
+    await pickUp('c01');
+    expect(await dropOn(mainList())).toBe(false);
+    fireEvent.dragEnd(row('c01'));
+    await pause(5);
+    expect(await dropOn(groupEl('smith'))).toBe(false);
+    expect(server.chats.every((c) => c.group === null)).toBe(true);
+  });
+
+  it('puts the chat back when the server refuses the move', async () => {
+    const server = new FakeServer(3, ['Smith']);
+    server.failMoves = true;
+    show(server);
+    await waitFor(() => expect(mainIds()).toHaveLength(3));
+    await pickUp('c01');
+    await dropOn(groupEl('smith'));
+    await waitFor(() => expect(mainIds()).toEqual(['c00', 'c01', 'c02']));
+  });
+});
+
 describe('changing groups and sort', () => {
   it('brings back every chat of a deleted group, loaded or not', async () => {
     const server = new FakeServer(30, ['Smith']);
